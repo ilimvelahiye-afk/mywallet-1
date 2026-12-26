@@ -1,0 +1,2495 @@
+```python
+import zipfile
+
+FILES = {
+    ".github/workflows/build-apk.yml": r"""name: Build Android APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: gradle test assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyWallet-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+""",
+
+    "gradle.properties": r"""org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+kotlin.code.style=official
+android.nonTransitiveRClass=true
+""",
+
+    "settings.gradle.kts": r"""pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "MyWallet"
+include(":app")
+""",
+
+    "build.gradle.kts": r"""plugins {
+    id("com.android.application") version "8.7.3" apply false
+    id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
+    id("com.google.devtools.ksp") version "2.0.21-1.0.28" apply false
+}
+""",
+
+    "app/proguard-rules.pro": r"""""",
+
+    "app/build.gradle.kts": r"""plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+    id("com.google.devtools.ksp")
+}
+
+android {
+    namespace = "com.mywallet.app"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.mywallet.app"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+    buildFeatures {
+        compose = true
+    }
+}
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-process:2.8.7")
+
+    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.security:security-crypto:1.1.0-alpha06")
+
+    implementation("androidx.room:room-runtime:2.6.1")
+    implementation("androidx.room:room-ktx:2.6.1")
+    ksp("androidx.room:room-compiler:2.6.1")
+    implementation("net.zetetic:sqlcipher-android:4.11.0")
+    implementation("androidx.sqlite:sqlite-ktx:2.4.0")
+
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    testImplementation("junit:junit:4.13.2")
+}
+""",
+
+    "app/src/main/res/values/strings.xml": r"""<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">My Wallet</string>
+</resources>
+""",
+
+    "app/src/main/AndroidManifest.xml": r"""<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:allowBackup="false"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+""",
+
+    "app/src/main/java/com/mywallet/app/MainActivity.kt": r"""package com.mywallet.app
+
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.compose.setContent
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.runtime.*
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.*
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.mywallet.app.core.data.MyWalletDatabase
+import com.mywallet.app.core.data.WalletRepository
+import com.mywallet.app.core.security.SecurityManager
+import com.mywallet.app.ui.lock.AppLockScreen
+import com.mywallet.app.ui.lock.SetupSecurityScreen
+import com.mywallet.app.ui.navigation.MyWalletRootScreen
+import com.mywallet.app.ui.splash.SplashScreen
+import com.mywallet.app.ui.theme.MyWalletTheme
+import com.mywallet.app.ui.viewmodel.WalletViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+class MainActivity : FragmentActivity() {
+
+    private lateinit var securityManager: SecurityManager
+    private var isUnlocked by mutableStateOf(false)
+    private var splashCompleted by mutableStateOf(false)
+    private var lastBackgroundMillis: Long = 0L
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE
+        )
+
+        securityManager = SecurityManager(applicationContext)
+        val db = MyWalletDatabase.getInstance(applicationContext, securityManager)
+        val repo = WalletRepository(
+            db = db,
+            accountDao = db.accountDao(),
+            txDao = db.transactionDao(),
+            assetDao = db.assetDao(),
+            debtDao = db.debtDao(),
+            projectDao = db.projectDao(),
+            calcDao = db.calculationHistoryDao(),
+            wisdomDao = db.wisdomDao()
+        )
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            repo.seedInitialDataIfEmpty()
+        }
+
+        val vmFactory = viewModelFactory {
+            initializer { WalletViewModel(repo) }
+        }
+
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStop(owner: LifecycleOwner) {
+                lastBackgroundMillis = System.currentTimeMillis()
+                if (securityManager.getAutoLockTimeoutMs() == 0L) {
+                    isUnlocked = false
+                }
+            }
+
+            override fun onStart(owner: LifecycleOwner) {
+                val timeout = securityManager.getAutoLockTimeoutMs()
+                if (timeout > 0L && lastBackgroundMillis > 0L &&
+                    (System.currentTimeMillis() - lastBackgroundMillis) >= timeout
+                ) {
+                    isUnlocked = false
+                }
+            }
+        })
+
+        setContent {
+            MyWalletTheme {
+                when {
+                    !splashCompleted -> {
+                        SplashScreen(onSplashFinished = { splashCompleted = true })
+                    }
+                    !securityManager.isSecurityConfigured() -> {
+                        SetupSecurityScreen(
+                            securityManager = securityManager,
+                            onSecurityConfigured = { isUnlocked = true }
+                        )
+                    }
+                    !isUnlocked -> {
+                        AppLockScreen(
+                            securityManager = securityManager,
+                            canUseBiometrics = canAuthenticateWithBiometrics(),
+                            onRequestBiometric = { showBiometricPrompt() },
+                            onUnlocked = { isUnlocked = true }
+                        )
+                    }
+                    else -> {
+                        val walletVm: WalletViewModel = viewModel(factory = vmFactory)
+                        MyWalletRootScreen(viewModel = walletVm)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun canAuthenticateWithBiometrics(): Boolean {
+        val biometricManager = BiometricManager.from(this)
+        return biometricManager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    private fun showBiometricPrompt() {
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(this, executor, object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                super.onAuthenticationSucceeded(result)
+                isUnlocked = true
+            }
+        })
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock My Wallet")
+            .setSubtitle("Verify your identity to access financial data")
+            .setNegativeButtonText("Use PIN")
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+            .build()
+        prompt.authenticate(info)
+    }
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/core/security/SecurityManager.kt": r"""package com.mywallet.app.core.security
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
+import kotlin.math.min
+import kotlin.math.pow
+
+enum class AuthMethod { BIOMETRIC, PIN, PATTERN, PASSWORD }
+
+class SecurityManager(context: Context) {
+
+    private val masterKey = MasterKey.Builder(context)
+        .setKeyGenParameterSpec(
+            KeyGenParameterSpec.Builder(
+                MasterKey.DEFAULT_MASTER_KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        ).build()
+
+    private val prefs: SharedPreferences = EncryptedSharedPreferences.create(
+        context,
+        "my_wallet_secure_vault",
+        masterKey,
+        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+    )
+
+    companion object {
+        private const val KEY_IS_CONFIGURED = "is_security_configured"
+        private const val KEY_PRIMARY_METHOD = "primary_auth_method"
+        private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
+        private const val KEY_PIN_HASH = "pin_hash"
+        private const val KEY_PIN_SALT = "pin_salt"
+        private const val KEY_RECOVERY_HASH = "recovery_hash"
+        private const val KEY_RECOVERY_SALT = "recovery_salt"
+        private const val KEY_DB_PASSPHRASE = "db_passphrase"
+        private const val KEY_FAILED_ATTEMPTS = "failed_attempts"
+        private const val KEY_LOCKOUT_UNTIL = "lockout_until"
+        private const val KEY_AUTO_LOCK_MS = "auto_lock_timeout_ms"
+    }
+
+    fun isSecurityConfigured(): Boolean = prefs.getBoolean(KEY_IS_CONFIGURED, false)
+    fun isBiometricEnabled(): Boolean = prefs.getBoolean(KEY_BIOMETRIC_ENABLED, false)
+    fun getAutoLockTimeoutMs(): Long = prefs.getLong(KEY_AUTO_LOCK_MS, 0L)
+
+    fun getOrCreateDatabasePassphrase(): ByteArray {
+        val existing = prefs.getString(KEY_DB_PASSPHRASE, null)
+        if (existing != null) return Base64.getDecoder().decode(existing)
+        val randomBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        prefs.edit().putString(KEY_DB_PASSPHRASE, Base64.getEncoder().encodeToString(randomBytes)).apply()
+        return randomBytes
+    }
+
+    fun setupMandatorySecurity(
+        pinOrSecret: String,
+        primaryMethod: AuthMethod,
+        enableBiometric: Boolean
+    ): String {
+        val salt = generateSalt()
+        val hash = hashSecret(pinOrSecret, salt)
+        val recoveryCode = generateRecoveryKey()
+        val recSalt = generateSalt()
+        val recHash = hashSecret(recoveryCode, recSalt)
+
+        prefs.edit()
+            .putBoolean(KEY_IS_CONFIGURED, true)
+            .putString(KEY_PRIMARY_METHOD, primaryMethod.name)
+            .putBoolean(KEY_BIOMETRIC_ENABLED, enableBiometric)
+            .putString(KEY_PIN_HASH, hash)
+            .putString(KEY_PIN_SALT, Base64.getEncoder().encodeToString(salt))
+            .putString(KEY_RECOVERY_HASH, recHash)
+            .putString(KEY_RECOVERY_SALT, Base64.getEncoder().encodeToString(recSalt))
+            .putInt(KEY_FAILED_ATTEMPTS, 0)
+            .putLong(KEY_LOCKOUT_UNTIL, 0L)
+            .apply()
+
+        return recoveryCode
+    }
+
+    fun getRemainingLockoutMillis(): Long =
+        (prefs.getLong(KEY_LOCKOUT_UNTIL, 0L) - System.currentTimeMillis()).coerceAtLeast(0L)
+
+    fun verifySecret(input: String): Boolean {
+        if (getRemainingLockoutMillis() > 0L) return false
+        val savedHash = prefs.getString(KEY_PIN_HASH, null) ?: return false
+        val savedSaltB64 = prefs.getString(KEY_PIN_SALT, null) ?: return false
+        val salt = Base64.getDecoder().decode(savedSaltB64)
+
+        val isMatch = constantTimeEquals(savedHash, hashSecret(input, salt))
+        if (isMatch) {
+            prefs.edit().putInt(KEY_FAILED_ATTEMPTS, 0).putLong(KEY_LOCKOUT_UNTIL, 0L).apply()
+        } else {
+            val attempts = prefs.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
+            val delaySec = if (attempts >= 3) min(300.0, 5.0 * 2.0.pow((attempts - 3).toDouble())).toLong() else 0L
+            val lockoutUntil = if (delaySec > 0) System.currentTimeMillis() + delaySec * 1000L else 0L
+            prefs.edit().putInt(KEY_FAILED_ATTEMPTS, attempts).putLong(KEY_LOCKOUT_UNTIL, lockoutUntil).apply()
+        }
+        return isMatch
+    }
+
+    fun verifyRecoveryKey(recoveryInput: String): Boolean {
+        val savedHash = prefs.getString(KEY_RECOVERY_HASH, null) ?: return false
+        val savedSaltB64 = prefs.getString(KEY_RECOVERY_SALT, null) ?: return false
+        val salt = Base64.getDecoder().decode(savedSaltB64)
+        return constantTimeEquals(savedHash, hashSecret(recoveryInput.trim().uppercase(), salt))
+    }
+
+    private fun generateSalt(): ByteArray = ByteArray(16).also { SecureRandom().nextBytes(it) }
+
+    private fun hashSecret(secret: String, salt: ByteArray): String {
+        val spec = PBEKeySpec(secret.toCharArray(), salt, 120_000, 256)
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        return Base64.getEncoder().encodeToString(factory.generateSecret(spec).encoded)
+    }
+
+    private fun generateRecoveryKey(): String {
+        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val rnd = SecureRandom()
+        return (1..16).map { chars[rnd.nextInt(chars.length)] }.chunked(4).joinToString("-")
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        if (a.length != b.length) return false
+        var diff = 0
+        for (i in a.indices) diff = diff or (a[i].code xor b[i].code)
+        return diff == 0
+    }
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/core/data/DatabaseEntities.kt": r"""package com.mywallet.app.core.data
+
+import androidx.room.*
+import java.math.BigDecimal
+import java.time.LocalDate
+
+class FinancialTypeConverters {
+    @TypeConverter fun fromBigDecimal(value: BigDecimal?): String? = value?.stripTrailingZeros()?.toPlainString()
+    @TypeConverter fun toBigDecimal(value: String?): BigDecimal? = value?.let { BigDecimal(it) }
+    @TypeConverter fun fromLocalDate(date: LocalDate?): Long? = date?.toEpochDay()
+    @TypeConverter fun toLocalDate(epochDay: Long?): LocalDate? = epochDay?.let { LocalDate.ofEpochDay(it) }
+}
+
+enum class AccountType { CASH, BANK, EWALLET }
+enum class TransactionType { INCOME, EXPENSE, TRANSFER_OUT, TRANSFER_IN }
+enum class AssetType { CASH, BANK, REAL_ESTATE, VEHICLE, GOLD_24K, GOLD_21K, SILVER, STOCKS, BUSINESS, OTHER }
+enum class DebtDirection { PAYABLE, RECEIVABLE }
+enum class WisdomCategory {
+    SHARIA_GUIDANCE, WEALTH_PRESERVATION, FINANCIAL_RESPONSIBILITY,
+    SAVING, WEALTH_GROWTH, MOTIVATION, CONSUMPTION_AWARENESS, SOCIAL_SOLIDARITY
+}
+enum class WisdomContentType { QURAN, HADITH, WISDOM }
+enum class MarketFreshness(val label: String) {
+    LIVE("Live"), DELAYED("Delayed"), DAILY_REFERENCE("Daily Reference"), CACHED("Cached")
+}
+enum class AlertCondition { ABOVE, BELOW }
+
+@Entity(tableName = "accounts")
+data class AccountEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val type: AccountType,
+    val currencyCode: String,
+    val initialBalance: BigDecimal,
+    val isArchived: Boolean = false
+)
+
+@Entity(tableName = "transactions")
+data class TransactionEntity(
+    @PrimaryKey val id: String,
+    val type: TransactionType,
+    val accountId: String,
+    val categoryName: String,
+    val amount: BigDecimal,
+    val currencyCode: String,
+    val exchangeRateToBase: BigDecimal,
+    val baseAmount: BigDecimal,
+    val transferGroupId: String? = null,
+    val projectId: String? = null,
+    val date: LocalDate,
+    val notes: String? = null,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "assets")
+data class AssetEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val assetType: AssetType,
+    val quantity: BigDecimal,
+    val acquisitionCost: BigDecimal,
+    val estimatedValue: BigDecimal,
+    val currencyCode: String,
+    val linkedMarketSymbol: String? = null,
+    val purchaseDate: LocalDate,
+    val notes: String? = null
+)
+
+@Entity(tableName = "debts")
+data class DebtEntity(
+    @PrimaryKey val id: String,
+    val direction: DebtDirection,
+    val counterpartyName: String,
+    val totalAmount: BigDecimal,
+    val paidAmount: BigDecimal,
+    val currencyCode: String,
+    val dueDate: LocalDate
+)
+
+@Entity(tableName = "projects")
+data class ProjectEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val description: String?,
+    val category: String,
+    val targetAmount: BigDecimal,
+    val currentBalance: BigDecimal,
+    val currencyCode: String,
+    val startDate: LocalDate,
+    val endDate: LocalDate,
+    val isPaused: Boolean = false,
+    val isArchived: Boolean = false
+)
+
+@Entity(tableName = "project_contributions")
+data class ProjectContributionEntity(
+    @PrimaryKey val id: String,
+    val projectId: String,
+    val sourceAccountId: String?,
+    val linkedTransactionId: String?,
+    val amount: BigDecimal,
+    val date: LocalDate,
+    val notes: String?
+)
+
+@Entity(tableName = "wisdom_items")
+data class WisdomEntity(
+    @PrimaryKey val id: String,
+    val category: WisdomCategory,
+    val contentType: WisdomContentType,
+    val text: String,
+    val sourceRef: String,
+    val isFavorite: Boolean = false,
+    val lastShownMillis: Long = 0L
+)
+
+@Entity(tableName = "calculation_history")
+data class CalculationHistoryEntity(
+    @PrimaryKey val id: String,
+    val expression: String,
+    val result: String,
+    val title: String? = null,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "market_quotes", primaryKeys = ["symbol", "providerId"])
+data class MarketQuoteEntity(
+    val symbol: String,
+    val providerId: String,
+    val title: String,
+    val currencyCode: String,
+    val buyPrice: BigDecimal,
+    val sellPrice: BigDecimal,
+    val changePercent: BigDecimal,
+    val freshness: MarketFreshness,
+    val sourceTimestampMillis: Long,
+    val fetchedAtMillis: Long
+)
+
+@Entity(tableName = "data_source_configs")
+data class DataSourceConfigEntity(
+    @PrimaryKey val indicatorKey: String,
+    val activeProviderId: String,
+    val isProviderVerified: Boolean
+)
+
+@Entity(tableName = "market_alerts")
+data class MarketAlertEntity(
+    @PrimaryKey val id: String,
+    val symbol: String,
+    val targetPrice: BigDecimal,
+    val condition: AlertCondition,
+    val isEnabled: Boolean = true,
+    val lastTriggeredMillis: Long? = null
+)
+""",
+
+    "app/src/main/java/com/mywallet/app/core/data/Daos.kt": r"""package com.mywallet.app.core.data
+
+import androidx.room.*
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface AccountDao {
+    @Query("SELECT * FROM accounts WHERE isArchived = 0")
+    fun observeActiveAccounts(): Flow<List<AccountEntity>>
+
+    @Query("SELECT COUNT(*) FROM accounts")
+    suspend fun countAll(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(account: AccountEntity)
+}
+
+@Dao
+interface TransactionDao {
+    @Query("SELECT * FROM transactions ORDER BY date DESC, createdAtMillis DESC")
+    fun observeAll(): Flow<List<TransactionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(tx: TransactionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(txs: List<TransactionEntity>)
+
+    @Query("DELETE FROM transactions WHERE id = :id OR (transferGroupId IS NOT NULL AND transferGroupId = :transferGroupId)")
+    suspend fun deleteByIdOrGroup(id: String, transferGroupId: String?)
+
+    @Query("DELETE FROM transactions WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface AssetDao {
+    @Query("SELECT * FROM assets")
+    fun observeAll(): Flow<List<AssetEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(asset: AssetEntity)
+}
+
+@Dao
+interface DebtDao {
+    @Query("SELECT * FROM debts ORDER BY dueDate ASC")
+    fun observeAll(): Flow<List<DebtEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(debt: DebtEntity)
+}
+
+@Dao
+interface ProjectDao {
+    @Query("SELECT * FROM projects WHERE isArchived = 0 ORDER BY endDate ASC")
+    fun observeActiveProjects(): Flow<List<ProjectEntity>>
+
+    @Query("SELECT * FROM projects WHERE id = :id")
+    suspend fun getById(id: String): ProjectEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(project: ProjectEntity)
+
+    @Query("SELECT * FROM project_contributions WHERE id = :id")
+    suspend fun getContributionById(id: String): ProjectContributionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertContribution(contribution: ProjectContributionEntity)
+
+    @Query("DELETE FROM project_contributions WHERE id = :id")
+    suspend fun deleteContributionById(id: String)
+}
+
+@Dao
+interface MarketDao {
+    @Query("SELECT * FROM market_quotes")
+    fun observeAllQuotes(): Flow<List<MarketQuoteEntity>>
+
+    @Query("SELECT * FROM data_source_configs")
+    fun observeSourceConfigs(): Flow<List<DataSourceConfigEntity>>
+
+    @Query("SELECT * FROM market_alerts WHERE isEnabled = 1")
+    fun observeEnabledAlerts(): Flow<List<MarketAlertEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertQuotes(quotes: List<MarketQuoteEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSourceConfig(config: DataSourceConfigEntity)
+}
+
+@Dao
+interface WisdomDao {
+    @Query("SELECT * FROM wisdom_items")
+    fun observeAll(): Flow<List<WisdomEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAll(items: List<WisdomEntity>)
+
+    @Query("UPDATE wisdom_items SET isFavorite = :fav WHERE id = :id")
+    suspend fun setFavorite(id: String, fav: Boolean)
+}
+
+@Dao
+interface CalculationHistoryDao {
+    @Query("SELECT * FROM calculation_history ORDER BY createdAtMillis DESC")
+    fun observeAll(): Flow<List<CalculationHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: CalculationHistoryEntity)
+
+    @Query("DELETE FROM calculation_history WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
+
+    @Query("DELETE FROM calculation_history")
+    suspend fun clearAll()
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/core/data/MyWalletDatabase.kt": r"""package com.mywallet.app.core.data
+
+import android.content.Context
+import androidx.room.*
+import com.mywallet.app.core.security.SecurityManager
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
+
+@Database(
+    entities = [
+        AccountEntity::class,
+        TransactionEntity::class,
+        AssetEntity::class,
+        DebtEntity::class,
+        ProjectEntity::class,
+        ProjectContributionEntity::class,
+        WisdomEntity::class,
+        CalculationHistoryEntity::class,
+        MarketQuoteEntity::class,
+        DataSourceConfigEntity::class,
+        MarketAlertEntity::class
+    ],
+    version = 1,
+    exportSchema = false
+)
+@TypeConverters(FinancialTypeConverters::class)
+abstract class MyWalletDatabase : RoomDatabase() {
+    abstract fun accountDao(): AccountDao
+    abstract fun transactionDao(): TransactionDao
+    abstract fun assetDao(): AssetDao
+    abstract fun debtDao(): DebtDao
+    abstract fun projectDao(): ProjectDao
+    abstract fun marketDao(): MarketDao
+    abstract fun wisdomDao(): WisdomDao
+    abstract fun calculationHistoryDao(): CalculationHistoryDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: MyWalletDatabase? = null
+
+        fun getInstance(context: Context, securityManager: SecurityManager): MyWalletDatabase {
+            return INSTANCE ?: synchronized(this) {
+                System.loadLibrary("sqlcipher")
+                val passphrase = securityManager.getOrCreateDatabasePassphrase()
+                val factory = SupportOpenHelperFactory(passphrase)
+
+                Room.databaseBuilder(
+                    context.applicationContext,
+                    MyWalletDatabase::class.java,
+                    "my_wallet_encrypted.db"
+                )
+                    .openHelperFactory(factory)
+                    .build()
+                    .also { INSTANCE = it }
+            }
+        }
+    }
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/core/data/WalletRepository.kt": r"""package com.mywallet.app.core.data
+
+import androidx.room.withTransaction
+import com.mywallet.app.core.wisdom.WisdomEngine
+import java.math.BigDecimal
+import java.time.LocalDate
+import java.util.UUID
+
+class WalletRepository(
+    private val db: MyWalletDatabase,
+    private val accountDao: AccountDao,
+    private val txDao: TransactionDao,
+    private val assetDao: AssetDao,
+    private val debtDao: DebtDao,
+    private val projectDao: ProjectDao,
+    private val calcDao: CalculationHistoryDao,
+    private val wisdomDao: WisdomDao
+) {
+    val accountsFlow = accountDao.observeActiveAccounts()
+    val transactionsFlow = txDao.observeAll()
+    val assetsFlow = assetDao.observeAll()
+    val debtsFlow = debtDao.observeAll()
+    val projectsFlow = projectDao.observeActiveProjects()
+    val calcHistoryFlow = calcDao.observeAll()
+    val wisdomFlow = wisdomDao.observeAll()
+
+    suspend fun seedInitialDataIfEmpty() {
+        if (accountDao.countAll() == 0) {
+            accountDao.upsert(
+                AccountEntity("default_cash", "Cash Wallet", AccountType.CASH, "USD", BigDecimal.ZERO)
+            )
+        }
+        wisdomDao.insertAll(WisdomEngine().builtInSeed)
+    }
+
+    suspend fun addIncomeOrExpense(
+        type: TransactionType,
+        accountId: String,
+        categoryName: String,
+        amount: BigDecimal,
+        currencyCode: String,
+        rateToBase: BigDecimal,
+        date: LocalDate,
+        notes: String?
+    ) {
+        require(type == TransactionType.INCOME || type == TransactionType.EXPENSE)
+        require(amount > BigDecimal.ZERO)
+        txDao.upsert(
+            TransactionEntity(
+                id = UUID.randomUUID().toString(),
+                type = type,
+                accountId = accountId,
+                categoryName = categoryName,
+                amount = amount,
+                currencyCode = currencyCode,
+                exchangeRateToBase = rateToBase,
+                baseAmount = amount.multiply(rateToBase),
+                date = date,
+                notes = notes
+            )
+        )
+    }
+
+    suspend fun addProjectContribution(
+        projectId: String,
+        amount: BigDecimal,
+        sourceAccountId: String?,
+        date: LocalDate,
+        notes: String?
+    ) = db.withTransaction {
+        require(amount > BigDecimal.ZERO)
+        val project = projectDao.getById(projectId) ?: return@withTransaction
+
+        var linkedTxId: String? = null
+        if (sourceAccountId != null) {
+            linkedTxId = UUID.randomUUID().toString()
+            txDao.upsert(
+                TransactionEntity(
+                    id = linkedTxId,
+                    type = TransactionType.TRANSFER_OUT,
+                    accountId = sourceAccountId,
+                    categoryName = "Project Earmark: ${project.name}",
+                    amount = amount,
+                    currencyCode = project.currencyCode,
+                    exchangeRateToBase = BigDecimal.ONE,
+                    baseAmount = amount,
+                    projectId = projectId,
+                    date = date,
+                    notes = notes
+                )
+            )
+        }
+
+        projectDao.upsertContribution(
+            ProjectContributionEntity(
+                id = UUID.randomUUID().toString(),
+                projectId = projectId,
+                sourceAccountId = sourceAccountId,
+                linkedTransactionId = linkedTxId,
+                amount = amount,
+                date = date,
+                notes = notes
+            )
+        )
+        projectDao.upsert(project.copy(currentBalance = project.currentBalance.add(amount)))
+    }
+
+    suspend fun saveProject(project: ProjectEntity) = projectDao.upsert(project)
+    suspend fun deleteTransaction(tx: TransactionEntity) = txDao.deleteByIdOrGroup(tx.id, tx.transferGroupId)
+    suspend fun saveCalculation(expr: String, result: String, title: String?) =
+        calcDao.insert(CalculationHistoryEntity(UUID.randomUUID().toString(), expr, result, title))
+    suspend fun deleteCalculations(ids: List<String>) = calcDao.deleteByIds(ids)
+    suspend fun clearCalculations() = calcDao.clearAll()
+    suspend fun toggleWisdomFavorite(id: String, currentFav: Boolean) = wisdomDao.setFavorite(id, !currentFav)
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/core/accounting/AccountingEngine.kt": r"""package com.mywallet.app.core.accounting
+
+import com.mywallet.app.core.data.*
+import java.math.BigDecimal
+import java.math.MathContext
+import java.math.RoundingMode
+import java.time.LocalDate
+import java.time.Period
+import java.time.temporal.ChronoUnit
+
+enum class ProjectStatus(val label: String) {
+    NOT_STARTED("Not Started"),
+    IN_PROGRESS("In Progress"),
+    ON_TRACK("On Track"),
+    NEEDS_BOOST("Needs Higher Savings"),
+    COMPLETED("Completed"),
+    OVERDUE("Overdue"),
+    PAUSED("Paused")
+}
+
+data class ProjectMetrics(
+    val remainingAmount: BigDecimal,
+    val completionPercent: BigDecimal,
+    val daysRemaining: Long,
+    val countdownText: String,
+    val dailyRequired: BigDecimal,
+    val weeklyRequired: BigDecimal,
+    val monthlyRequired: BigDecimal,
+    val status: ProjectStatus
+)
+
+data class FinancialSummary(
+    val totalCashAndBank: BigDecimal,
+    val totalNonCashAssets: BigDecimal,
+    val totalReceivables: BigDecimal,
+    val totalLiabilities: BigDecimal,
+    val totalAssets: BigDecimal,
+    val netWorth: BigDecimal,
+    val totalIncome: BigDecimal,
+    val totalExpenses: BigDecimal,
+    val netCashFlow: BigDecimal
+)
+
+object AccountingEngine {
+
+    private val MATH_CTX = MathContext.DECIMAL128
+
+    fun calculateAccountBalance(account: AccountEntity, txs: List<TransactionEntity>): BigDecimal {
+        var balance = account.initialBalance
+        for (tx in txs) {
+            if (tx.accountId != account.id) continue
+            balance = when (tx.type) {
+                TransactionType.INCOME, TransactionType.TRANSFER_IN -> balance.add(tx.amount)
+                TransactionType.EXPENSE, TransactionType.TRANSFER_OUT -> balance.subtract(tx.amount)
+            }
+        }
+        return balance
+    }
+
+    fun calculateSummary(
+        accounts: List<AccountEntity>,
+        transactions: List<TransactionEntity>,
+        assets: List<AssetEntity>,
+        debts: List<DebtEntity>,
+        projectsBalanceInBase: BigDecimal = BigDecimal.ZERO
+    ): FinancialSummary {
+        val totalCashAndBank = accounts.filter { !it.isArchived }
+            .fold(BigDecimal.ZERO) { acc, account -> acc.add(calculateAccountBalance(account, transactions)) }
+
+        val totalNonCashAssets = assets.fold(BigDecimal.ZERO) { acc, asset -> acc.add(asset.estimatedValue) }
+
+        val totalReceivables = debts.filter { it.direction == DebtDirection.RECEIVABLE }
+            .fold(BigDecimal.ZERO) { acc, d -> acc.add(d.totalAmount.subtract(d.paidAmount).max(BigDecimal.ZERO)) }
+
+        val totalLiabilities = debts.filter { it.direction == DebtDirection.PAYABLE }
+            .fold(BigDecimal.ZERO) { acc, d -> acc.add(d.totalAmount.subtract(d.paidAmount).max(BigDecimal.ZERO)) }
+
+        val totalAssets = totalCashAndBank
+            .add(totalNonCashAssets)
+            .add(totalReceivables)
+            .add(projectsBalanceInBase)
+
+        val netWorth = totalAssets.subtract(totalLiabilities)
+
+        val totalIncome = transactions.filter { it.type == TransactionType.INCOME }
+            .fold(BigDecimal.ZERO) { acc, tx -> acc.add(tx.baseAmount) }
+
+        val totalExpenses = transactions.filter { it.type == TransactionType.EXPENSE }
+            .fold(BigDecimal.ZERO) { acc, tx -> acc.add(tx.baseAmount) }
+
+        return FinancialSummary(
+            totalCashAndBank = totalCashAndBank,
+            totalNonCashAssets = totalNonCashAssets,
+            totalReceivables = totalReceivables,
+            totalLiabilities = totalLiabilities,
+            totalAssets = totalAssets,
+            netWorth = netWorth,
+            totalIncome = totalIncome,
+            totalExpenses = totalExpenses,
+            netCashFlow = totalIncome.subtract(totalExpenses)
+        )
+    }
+
+    fun calculateProjectMetrics(project: ProjectEntity, today: LocalDate = LocalDate.now()): ProjectMetrics {
+        val remaining = project.targetAmount.subtract(project.currentBalance).max(BigDecimal.ZERO)
+        val completionPercent = if (project.targetAmount > BigDecimal.ZERO) {
+            project.currentBalance.divide(project.targetAmount, MATH_CTX)
+                .multiply(BigDecimal("100"))
+                .min(BigDecimal("100"))
+        } else BigDecimal.ZERO
+
+        val daysLeft = ChronoUnit.DAYS.between(today, project.endDate).coerceAtLeast(0L)
+        val countdownText = formatCountdown(today, project.endDate)
+
+        val dailyRequired = if (daysLeft > 0 && remaining > BigDecimal.ZERO) {
+            remaining.divide(BigDecimal(daysLeft), MATH_CTX)
+        } else remaining
+
+        val weeksLeft = BigDecimal(daysLeft).divide(BigDecimal("7"), MATH_CTX).max(BigDecimal.ONE)
+        val weeklyRequired = if (daysLeft > 0) remaining.divide(weeksLeft, MATH_CTX) else remaining
+
+        val monthsLeft = BigDecimal(daysLeft).divide(BigDecimal("30.4375"), MATH_CTX).max(BigDecimal.ONE)
+        val monthlyRequired = if (daysLeft > 0) remaining.divide(monthsLeft, MATH_CTX) else remaining
+
+        val status = determineProjectStatus(project, today, remaining, completionPercent)
+
+        return ProjectMetrics(
+            remainingAmount = remaining,
+            completionPercent = completionPercent,
+            daysRemaining = daysLeft,
+            countdownText = countdownText,
+            dailyRequired = dailyRequired,
+            weeklyRequired = weeklyRequired,
+            monthlyRequired = monthlyRequired,
+            status = status
+        )
+    }
+
+    private fun determineProjectStatus(
+        project: ProjectEntity,
+        today: LocalDate,
+        remaining: BigDecimal,
+        actualPercent: BigDecimal
+    ): ProjectStatus {
+        if (remaining.compareTo(BigDecimal.ZERO) == 0) return ProjectStatus.COMPLETED
+        if (project.isPaused) return ProjectStatus.PAUSED
+        if (today.isBefore(project.startDate)) return ProjectStatus.NOT_STARTED
+        if (today.isAfter(project.endDate)) return ProjectStatus.OVERDUE
+
+        val totalDays = ChronoUnit.DAYS.between(project.startDate, project.endDate).coerceAtLeast(1L)
+        val elapsedDays = ChronoUnit.DAYS.between(project.startDate, today).coerceAtLeast(0L)
+        val expectedPercent = BigDecimal(elapsedDays)
+            .divide(BigDecimal(totalDays), MATH_CTX)
+            .multiply(BigDecimal("100"))
+
+        return when {
+            actualPercent >= expectedPercent -> ProjectStatus.ON_TRACK
+            actualPercent < expectedPercent.subtract(BigDecimal("10")) -> ProjectStatus.NEEDS_BOOST
+            else -> ProjectStatus.IN_PROGRESS
+        }
+    }
+
+    fun formatCountdown(from: LocalDate, to: LocalDate): String {
+        if (!from.isBefore(to)) return "Deadline reached"
+        val period = Period.between(from, to)
+        val totalMonths = period.years * 12 + period.months
+        val days = period.days
+
+        val parts = mutableListOf<String>()
+        if (totalMonths > 0) {
+            parts.add(if (totalMonths == 1) "1 month" else "$totalMonths months")
+        }
+        if (days > 0) {
+            parts.add(if (days == 1) "1 day" else "$days days")
+        }
+        return "${parts.joinToString(" and ")} remaining"
+    }
+
+    fun formatDisplayAmount(amount: BigDecimal, decimals: Int = 2): String =
+        amount.setScale(decimals, RoundingMode.HALF_UP).toPlainString()
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/core/calculator/BigDecimalEvaluator.kt": r"""package com.mywallet.app.core.calculator
+
+import java.math.BigDecimal
+import java.math.MathContext
+
+object BigDecimalEvaluator {
+
+    private val MC = MathContext.DECIMAL128
+
+    fun evaluate(rawExpression: String): BigDecimal {
+        val expr = rawExpression.replace(" ", "")
+            .replace("×", "*")
+            .replace("÷", "/")
+            .replace("−", "-")
+        require(expr.isNotEmpty()) { "Empty expression" }
+
+        return object {
+            var p = 0
+            fun ch(): Char? = if (p < expr.length) expr[p] else null
+            fun eval(): BigDecimal = parseExpr().also { require(p == expr.length) { "Incomplete expression" } }
+
+            fun parseExpr(): BigDecimal {
+                var left = parseT()
+                while (ch() == '+' || ch() == '-') {
+                    val op = ch()!!; p++
+                    val snap = p
+                    val right = parseT()
+                    val slice = expr.substring(snap, p)
+                    val adjusted = if (p > snap && expr[p - 1] == '%' && !slice.contains('*') && !slice.contains('/')) {
+                        left.multiply(right, MC)
+                    } else right
+                    left = if (op == '+') left.add(adjusted, MC) else left.subtract(adjusted, MC)
+                }
+                return left
+            }
+
+            fun parseT(): BigDecimal {
+                var left = parseF()
+                while (ch() == '*' || ch() == '/') {
+                    val op = ch()!!; p++
+                    val right = parseF()
+                    if (op == '*') left = left.multiply(right, MC)
+                    else {
+                        require(right.compareTo(BigDecimal.ZERO) != 0) { "Division by zero" }
+                        left = left.divide(right, MC)
+                    }
+                }
+                return left
+            }
+
+            fun parseF(): BigDecimal {
+                if (ch() == '+') { p++; return parseF() }
+                if (ch() == '-') { p++; return parseF().negate() }
+                var v = if (ch() == '(') {
+                    p++
+                    val inner = parseExpr()
+                    require(ch() == ')') { "Unclosed parenthesis" }
+                    p++
+                    inner
+                } else {
+                    val s = p
+                    while (ch()?.let { it.isDigit() || it == '.' } == true) p++
+                    require(p > s) { "Invalid number" }
+                    BigDecimal(expr.substring(s, p))
+                }
+                while (ch() == '%') {
+                    p++
+                    v = v.divide(BigDecimal("100"), MC)
+                }
+                return v
+            }
+        }.eval().stripTrailingZeros()
+    }
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/core/markets/MarketIntegration.kt": r"""package com.mywallet.app.core.markets
+
+import android.util.Xml
+import com.mywallet.app.core.data.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.xmlpull.v1.XmlPullParser
+import java.io.InputStream
+import java.math.BigDecimal
+import java.net.HttpURLConnection
+import java.net.URI
+
+interface MarketProviderAdapter {
+    val providerId: String
+    val displayName: String
+    val isLicensedAndReady: Boolean
+    suspend fun fetchQuotes(): Result<List<MarketQuoteEntity>>
+}
+
+class TcmbMarketAdapter : MarketProviderAdapter {
+    override val providerId = "TCMB"
+    override val displayName = "Central Bank of Turkey (TCMB)"
+    override val isLicensedAndReady = true
+
+    override suspend fun fetchQuotes(): Result<List<MarketQuoteEntity>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = (URI.create("https://www.tcmb.gov.tr/kurlar/today.xml").toURL().openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8_000
+                readTimeout = 8_000
+            }
+            conn.inputStream.use { parseTcmbXml(it) }
+        }
+    }
+
+    internal fun parseTcmbXml(stream: InputStream): List<MarketQuoteEntity> {
+        val parser = Xml.newPullParser().apply { setInput(stream, "UTF-8") }
+        val results = mutableListOf<MarketQuoteEntity>()
+        val now = System.currentTimeMillis()
+        var currentCode: String? = null
+        var buy: BigDecimal? = null
+        var sell: BigDecimal? = null
+
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> {
+                    when (parser.name) {
+                        "Currency" -> {
+                            currentCode = parser.getAttributeValue(null, "CurrencyCode")
+                            buy = null; sell = null
+                        }
+                        "ForexBuying" -> buy = parser.nextText().trim().toBigDecimalOrNull()
+                        "ForexSelling" -> sell = parser.nextText().trim().toBigDecimalOrNull()
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    if (parser.name == "Currency" && currentCode == "USD" && buy != null && sell != null) {
+                        results.add(
+                            MarketQuoteEntity(
+                                symbol = "USD_TRY",
+                                providerId = providerId,
+                                title = "USD / TRY",
+                                currencyCode = "TRY",
+                                buyPrice = buy,
+                                sellPrice = sell,
+                                changePercent = BigDecimal.ZERO,
+                                freshness = MarketFreshness.DAILY_REFERENCE,
+                                sourceTimestampMillis = now,
+                                fetchedAtMillis = now
+                            )
+                        )
+                    }
+                }
+            }
+            event = parser.next()
+        }
+        return results
+    }
+}
+
+class LicensedBffMarketAdapter(
+    override val providerId: String,
+    override val displayName: String,
+    override val isLicensedAndReady: Boolean,
+    private val fetchFromBackend: suspend (String) -> List<MarketQuoteEntity>
+) : MarketProviderAdapter {
+    override suspend fun fetchQuotes(): Result<List<MarketQuoteEntity>> =
+        if (!isLicensedAndReady) Result.failure(IllegalStateException("Provider awaiting license"))
+        else runCatching { fetchFromBackend(providerId) }
+}
+
+class MarketRepository(
+    private val marketDao: MarketDao,
+    private val adapters: List<MarketProviderAdapter>
+) {
+    val quotesFlow = marketDao.observeAllQuotes()
+    val configsFlow = marketDao.observeSourceConfigs()
+    val alertsFlow = marketDao.observeEnabledAlerts()
+
+    private var lastFetchMillis = 0L
+    private val minRefreshIntervalMs = 60_000L
+
+    suspend fun refreshAll(forceManual: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!forceManual && (now - lastFetchMillis) < minRefreshIntervalMs) return
+        val collected = mutableListOf<MarketQuoteEntity>()
+        for (adapter in adapters.filter { it.isLicensedAndReady }) {
+            adapter.fetchQuotes().onSuccess { collected.addAll(it) }
+        }
+        if (collected.isNotEmpty()) {
+            marketDao.upsertQuotes(collected)
+            lastFetchMillis = now
+        }
+    }
+
+    suspend fun selectSourceForIndicator(indicatorKey: String, providerId: String) {
+        val adapter = adapters.find { it.providerId == providerId } ?: return
+        if (!adapter.isLicensedAndReady) return
+        marketDao.upsertSourceConfig(DataSourceConfigEntity(indicatorKey, providerId, true))
+    }
+
+    fun checkTriggeredAlerts(latestQuotes: List<MarketQuoteEntity>, alerts: List<MarketAlertEntity>): List<MarketAlertEntity> {
+        val quoteBySymbol = latestQuotes.associateBy { it.symbol }
+        return alerts.filter { alert ->
+            val quote = quoteBySymbol[alert.symbol] ?: return@filter false
+            when (alert.condition) {
+                AlertCondition.ABOVE -> quote.sellPrice >= alert.targetPrice
+                AlertCondition.BELOW -> quote.sellPrice <= alert.targetPrice
+            }
+        }
+    }
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/core/wisdom/WisdomEngine.kt": r"""package com.mywallet.app.core.wisdom
+
+import com.mywallet.app.core.data.*
+
+class WisdomEngine {
+    private var lastShownId: String? = null
+
+    val builtInSeed: List<WisdomEntity> = listOf(
+        WisdomEntity(
+            id = "w_01",
+            category = WisdomCategory.SHARIA_GUIDANCE,
+            contentType = WisdomContentType.QURAN,
+            text = "Do not tie your hand to your neck in stinginess, nor stretch it out completely in extravagance.",
+            sourceRef = "Surah Al-Isra - 17:29"
+        ),
+        WisdomEntity(
+            id = "w_02",
+            category = WisdomCategory.SAVING,
+            contentType = WisdomContentType.HADITH,
+            text = "To leave your heirs self-sufficient is better than leaving them dependent on others.",
+            sourceRef = "Sahih al-Bukhari & Muslim"
+        ),
+        WisdomEntity(
+            id = "w_03",
+            category = WisdomCategory.WEALTH_PRESERVATION,
+            contentType = WisdomContentType.WISDOM,
+            text = "Consistent saving from small amounts builds stronger financial security than irregular windfalls.",
+            sourceRef = "Financial Wisdom"
+        ),
+        WisdomEntity(
+            id = "w_04",
+            category = WisdomCategory.SOCIAL_SOLIDARITY,
+            contentType = WisdomContentType.QURAN,
+            text = "Whatever you spend in good, He will replace it; and He is the best of providers.",
+            sourceRef = "Surah Saba - 34:39"
+        )
+    )
+
+    fun pickNonRepeatingWisdom(pool: List<WisdomEntity> = builtInSeed): WisdomEntity {
+        val candidates = pool.filter { it.id != lastShownId }.ifEmpty { pool }
+        val chosen = candidates.random()
+        lastShownId = chosen.id
+        return chosen
+    }
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/ui/theme/MyWalletTheme.kt": r"""package com.mywallet.app.ui.theme
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+
+val EmeraldLight = Color(0xFF0D6E4E)
+val EmeraldDark = Color(0xFF19A974)
+val AntiqueGoldLight = Color(0xFFB8860B)
+val AntiqueGoldDark = Color(0xFFD4AF37)
+val NavyLight = Color(0xFF0F1E36)
+val NavyDark = Color(0xFF1B3155)
+val IvoryBackground = Color(0xFFFAF7F0)
+val BeigeSurface = Color(0xFFF2ECE1)
+val DarkBackground = Color(0xFF0A1322)
+val DarkSurface = Color(0xFF121E33)
+val HeritageBrown = Color(0xFF5C4033)
+val IncomeGreen = Color(0xFF15803D)
+val ExpenseRed = Color(0xFFB91C1C)
+
+private val LightColorScheme = lightColorScheme(
+    primary = EmeraldLight,
+    onPrimary = Color.White,
+    secondary = AntiqueGoldLight,
+    onSecondary = Color.White,
+    tertiary = NavyLight,
+    background = IvoryBackground,
+    surface = BeigeSurface,
+    onBackground = NavyLight,
+    onSurface = NavyLight
+)
+
+private val DarkColorScheme = darkColorScheme(
+    primary = EmeraldDark,
+    onPrimary = Color(0xFF05291D),
+    secondary = AntiqueGoldDark,
+    onSecondary = Color(0xFF1C1600),
+    tertiary = NavyDark,
+    background = DarkBackground,
+    surface = DarkSurface,
+    onBackground = IvoryBackground,
+    onSurface = IvoryBackground
+)
+
+@Composable
+fun MyWalletTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme,
+        content = content
+    )
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/ui/splash/SplashScreen.kt": r"""package com.mywallet.app.ui.splash
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.mywallet.app.core.wisdom.WisdomEngine
+import com.mywallet.app.ui.theme.AntiqueGoldDark
+import com.mywallet.app.ui.theme.NavyLight
+import kotlinx.coroutines.delay
+
+@Composable
+fun SplashScreen(onSplashFinished: () -> Unit) {
+    val wisdom = remember { WisdomEngine().pickNonRepeatingWisdom() }
+
+    LaunchedEffect(Unit) {
+        delay(2000L)
+        onSplashFinished()
+    }
+
+    Box(
+        modifier = Modifier.fillMaxSize().background(NavyLight),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val center = Offset(size.width / 2f, size.height * 0.35f)
+            val squareSize = size.minDimension * 0.45f
+            val gold = AntiqueGoldDark.copy(alpha = 0.08f)
+            drawRect(gold, Offset(center.x - squareSize / 2, center.y - squareSize / 2), Size(squareSize, squareSize))
+            rotate(45f, pivot = center) {
+                drawRect(gold, Offset(center.x - squareSize / 2, center.y - squareSize / 2), Size(squareSize, squareSize))
+            }
+        }
+
+        Column(modifier = Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("My Wallet", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold, color = AntiqueGoldDark)
+            Spacer(Modifier.height(6.dp))
+            Text("Manage your money, build your wealth, reach your goals", style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f))
+            Spacer(Modifier.height(40.dp))
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.07f))) {
+                Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(wisdom.text, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onPrimary)
+                    Spacer(Modifier.height(8.dp))
+                    Text(wisdom.sourceRef, style = MaterialTheme.typography.labelSmall, color = AntiqueGoldDark)
+                }
+            }
+        }
+    }
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/ui/lock/LockScreens.kt": r"""package com.mywallet.app.ui.lock
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.mywallet.app.core.security.AuthMethod
+import com.mywallet.app.core.security.SecurityManager
+
+@Composable
+fun SetupSecurityScreen(securityManager: SecurityManager, onSecurityConfigured: () -> Unit) {
+    var pin by remember { mutableStateOf("") }
+    var confirmPin by remember { mutableStateOf("") }
+    var recoveryKey by remember { mutableStateOf<String?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (recoveryKey == null) {
+            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(48.dp))
+            Spacer(Modifier.height(12.dp))
+            Text("Mandatory Security Setup", style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(8.dp))
+            Text("Set a 4 to 8 digit PIN to protect your financial data")
+            Spacer(Modifier.height(16.dp))
+            OutlinedTextField(
+                value = pin,
+                onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) pin = it },
+                label = { Text("PIN") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = confirmPin,
+                onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) confirmPin = it },
+                label = { Text("Confirm PIN") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true
+            )
+            errorMsg?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = {
+                when {
+                    pin.length !in 4..8 -> errorMsg = "PIN must be 4 to 8 digits"
+                    pin != confirmPin -> errorMsg = "PINs do not match"
+                    else -> recoveryKey = securityManager.setupMandatorySecurity(pin, AuthMethod.PIN, true)
+                }
+            }) { Text("Enable Protection") }
+        } else {
+            Text("Emergency Recovery Key", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(8.dp))
+            Text("Save this recovery key in a safe place:")
+            Spacer(Modifier.height(12.dp))
+            Surface(color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
+                Text(recoveryKey!!, modifier = Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = onSecurityConfigured) { Text("Continue to App") }
+        }
+    }
+}
+
+@Composable
+fun AppLockScreen(
+    securityManager: SecurityManager,
+    canUseBiometrics: Boolean,
+    onRequestBiometric: () -> Unit,
+    onUnlocked: () -> Unit
+) {
+    BackHandler(enabled = true) { }
+
+    var inputPin by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (canUseBiometrics && securityManager.isBiometricEnabled()) {
+            onRequestBiometric()
+        }
+    }
+
+    Surface(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(Icons.Default.Lock, contentDescription = "Locked", modifier = Modifier.size(56.dp))
+            Spacer(Modifier.height(12.dp))
+            Text("My Wallet Locked", style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(20.dp))
+            OutlinedTextField(
+                value = inputPin,
+                onValueChange = { if (it.length <= 8) inputPin = it },
+                label = { Text("Enter PIN") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true
+            )
+            errorText?.let { Spacer(Modifier.height(8.dp)); Text(it, color = MaterialTheme.colorScheme.error) }
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = {
+                val lockoutMs = securityManager.getRemainingLockoutMillis()
+                if (lockoutMs > 0L) {
+                    errorText = "Locked out. Wait ${(lockoutMs / 1000) + 1}s"
+                } else if (securityManager.verifySecret(inputPin)) {
+                    onUnlocked()
+                } else {
+                    inputPin = ""
+                    errorText = "Invalid PIN"
+                }
+            }) { Text("Unlock") }
+
+            if (canUseBiometrics && securityManager.isBiometricEnabled()) {
+                Spacer(Modifier.height(16.dp))
+                OutlinedButton(onClick = onRequestBiometric) {
+                    Icon(Icons.Default.Fingerprint, contentDescription = "Biometrics")
+                    Spacer(Modifier.width(8.dp))
+                    Text("Use Biometrics")
+                }
+            }
+        }
+    }
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/ui/viewmodel/WalletViewModel.kt": r"""package com.mywallet.app.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.mywallet.app.core.accounting.*
+import com.mywallet.app.core.data.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import java.math.BigDecimal
+import java.time.LocalDate
+import java.util.UUID
+
+data class ProjectUiItem(val project: ProjectEntity, val metrics: ProjectMetrics)
+
+data class WalletUiState(
+    val summary: FinancialSummary = FinancialSummary(
+        BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+        BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO
+    ),
+    val accounts: List<AccountEntity> = emptyList(),
+    val transactions: List<TransactionEntity> = emptyList(),
+    val projects: List<ProjectUiItem> = emptyList(),
+    val calculationHistory: List<CalculationHistoryEntity> = emptyList(),
+    val wisdomItems: List<WisdomEntity> = emptyList()
+)
+
+private data class CoreLedgerBundle(
+    val accounts: List<AccountEntity>,
+    val transactions: List<TransactionEntity>,
+    val assets: List<AssetEntity>,
+    val debts: List<DebtEntity>
+)
+
+class WalletViewModel(private val repo: WalletRepository) : ViewModel() {
+
+    private val coreBundleFlow = combine(
+        repo.accountsFlow,
+        repo.transactionsFlow,
+        repo.assetsFlow,
+        repo.debtsFlow
+    ) { accounts, txs, assets, debts ->
+        CoreLedgerBundle(accounts, txs, assets, debts)
+    }
+
+    val uiState: StateFlow<WalletUiState> = combine(
+        coreBundleFlow,
+        repo.projectsFlow,
+        repo.calcHistoryFlow,
+        repo.wisdomFlow
+    ) { core, projects, calcs, wisdoms ->
+        val projectsBalance = projects.fold(BigDecimal.ZERO) { acc, p -> acc.add(p.currentBalance) }
+        val summary = AccountingEngine.calculateSummary(
+            core.accounts,
+            core.transactions,
+            core.assets,
+            core.debts,
+            projectsBalance
+        )
+        val today = LocalDate.now()
+
+        WalletUiState(
+            summary = summary,
+            accounts = core.accounts,
+            transactions = core.transactions,
+            projects = projects.map { ProjectUiItem(it, AccountingEngine.calculateProjectMetrics(it, today)) },
+            calculationHistory = calcs,
+            wisdomItems = wisdoms
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WalletUiState())
+
+    fun addTransaction(type: TransactionType, accountId: String, category: String, amountText: String, notes: String?) {
+        val amount = amountText.toBigDecimalOrNull() ?: return
+        if (amount <= BigDecimal.ZERO) return
+        viewModelScope.launch {
+            repo.addIncomeOrExpense(type, accountId, category, amount, "USD", BigDecimal.ONE, LocalDate.now(), notes)
+        }
+    }
+
+    fun deleteTransaction(tx: TransactionEntity) = viewModelScope.launch { repo.deleteTransaction(tx) }
+
+    fun createProject(name: String, targetText: String, initialText: String, start: LocalDate, end: LocalDate, category: String) {
+        val target = targetText.toBigDecimalOrNull() ?: return
+        val initial = initialText.toBigDecimalOrNull() ?: BigDecimal.ZERO
+        if (name.isBlank() || target <= BigDecimal.ZERO || end.isBefore(start)) return
+        viewModelScope.launch {
+            repo.saveProject(ProjectEntity(UUID.randomUUID().toString(), name.trim(), null, category, target, initial, "USD", start, end))
+        }
+    }
+
+    fun addContribution(projectId: String, amountText: String, sourceAccountId: String?, notes: String?) {
+        val amount = amountText.toBigDecimalOrNull() ?: return
+        if (amount <= BigDecimal.ZERO) return
+        viewModelScope.launch { repo.addProjectContribution(projectId, amount, sourceAccountId, LocalDate.now(), notes) }
+    }
+
+    fun saveCalculation(expr: String, result: String, title: String?) =
+        viewModelScope.launch { repo.saveCalculation(expr, result, title) }
+
+    fun deleteCalculations(ids: List<String>) =
+        viewModelScope.launch { repo.deleteCalculations(ids) }
+
+    fun clearCalculations() =
+        viewModelScope.launch { repo.clearCalculations() }
+
+    fun toggleWisdomFavorite(id: String, currentFav: Boolean) =
+        viewModelScope.launch { repo.toggleWisdomFavorite(id, currentFav) }
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/ui/dashboard/DashboardScreen.kt": r"""package com.mywallet.app.ui.dashboard
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.mywallet.app.core.accounting.AccountingEngine
+import com.mywallet.app.core.accounting.FinancialSummary
+import com.mywallet.app.ui.theme.AntiqueGoldDark
+import com.mywallet.app.ui.theme.ExpenseRed
+import com.mywallet.app.ui.theme.IncomeGreen
+
+data class MarketQuoteUi(
+    val symbol: String,
+    val title: String,
+    val priceText: String,
+    val sourceName: String,
+    val freshnessLabel: String,
+    val updatedAt: String
+)
+
+@Composable
+fun DashboardScreen(
+    summary: FinancialSummary,
+    marketQuotes: List<MarketQuoteUi>,
+    baseCurrencySymbol: String = "$",
+    onQuickAddIncome: () -> Unit,
+    onQuickAddExpense: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(vertical = 16.dp)
+    ) {
+        item {
+            Text("Markets & Metals", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(marketQuotes) { quote ->
+                    Card(modifier = Modifier.width(165.dp)) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(quote.title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Text(quote.priceText, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.height(4.dp))
+                            Text("${quote.sourceName} - ${quote.freshnessLabel}", style = MaterialTheme.typography.labelSmall)
+                            Text(quote.updatedAt, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiary), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(20.dp)) {
+                    Text("Net Worth", style = MaterialTheme.typography.labelLarge, color = AntiqueGoldDark)
+                    Text(
+                        "${AccountingEngine.formatDisplayAmount(summary.netWorth)} $baseCurrencySymbol",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column {
+                            Text("Total Assets", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.7f))
+                            Text("${AccountingEngine.formatDisplayAmount(summary.totalAssets)} $baseCurrencySymbol", color = MaterialTheme.colorScheme.onPrimary)
+                        }
+                        Column {
+                            Text("Liabilities", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.7f))
+                            Text("${AccountingEngine.formatDisplayAmount(summary.totalLiabilities)} $baseCurrencySymbol", color = MaterialTheme.colorScheme.onPrimary)
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Card(Modifier.weight(1f)) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text("Income", style = MaterialTheme.typography.labelMedium)
+                        Text("${AccountingEngine.formatDisplayAmount(summary.totalIncome)} $baseCurrencySymbol", color = IncomeGreen, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Card(Modifier.weight(1f)) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text("Expenses", style = MaterialTheme.typography.labelMedium)
+                        Text("${AccountingEngine.formatDisplayAmount(summary.totalExpenses)} $baseCurrencySymbol", color = ExpenseRed, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(onClick = onQuickAddIncome, modifier = Modifier.weight(1f)) { Text("+ Income") }
+                OutlinedButton(onClick = onQuickAddExpense, modifier = Modifier.weight(1f)) { Text("- Expense") }
+            }
+        }
+    }
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/ui/ledger/LedgerScreen.kt": r"""package com.mywallet.app.ui.ledger
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.mywallet.app.core.accounting.AccountingEngine
+import com.mywallet.app.core.data.*
+import com.mywallet.app.ui.theme.ExpenseRed
+import com.mywallet.app.ui.theme.IncomeGreen
+
+@Composable
+fun LedgerScreen(
+    transactions: List<TransactionEntity>,
+    accounts: List<AccountEntity>,
+    onAddTransaction: (TransactionType, String, String, String, String?) -> Unit,
+    onDeleteTransaction: (TransactionEntity) -> Unit
+) {
+    var searchQuery by remember { mutableStateOf("") }
+    var filterType by remember { mutableStateOf<TransactionType?>(null) }
+    var showAddDialog by remember { mutableStateOf(false) }
+
+    val filtered = remember(transactions, searchQuery, filterType) {
+        transactions.filter { tx ->
+            (filterType == null || tx.type == filterType) &&
+                (searchQuery.isBlank() || tx.categoryName.contains(searchQuery, true) ||
+                    (tx.notes?.contains(searchQuery, true) == true))
+        }
+    }
+
+    Scaffold(
+        floatingActionButton = {
+            FloatingActionButton(onClick = { showAddDialog = true }) {
+                Icon(Icons.Default.Add, contentDescription = "Add Transaction")
+            }
+        }
+    ) { padding ->
+        Column(modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                label = { Text("Search ledger...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = filterType == null, onClick = { filterType = null }, label = { Text("All") })
+                FilterChip(selected = filterType == TransactionType.INCOME, onClick = { filterType = TransactionType.INCOME }, label = { Text("Income") })
+                FilterChip(selected = filterType == TransactionType.EXPENSE, onClick = { filterType = TransactionType.EXPENSE }, label = { Text("Expense") })
+            }
+            Spacer(Modifier.height(8.dp))
+
+            if (filtered.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No transactions yet") }
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(filtered, key = { it.id }) { tx ->
+                        val isPositive = tx.type == TransactionType.INCOME || tx.type == TransactionType.TRANSFER_IN
+                        Card(Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.padding(14.dp).fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(tx.categoryName, fontWeight = FontWeight.Bold)
+                                    Text("${tx.date} ${tx.notes?.let { "- $it" } ?: ""}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                Text(
+                                    "${if (isPositive) "+" else "-"}${AccountingEngine.formatDisplayAmount(tx.amount)} ${tx.currencyCode}",
+                                    color = if (isPositive) IncomeGreen else ExpenseRed,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                IconButton(onClick = { onDeleteTransaction(tx) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddDialog) {
+        AddTransactionDialog(
+            accounts = accounts,
+            onDismiss = { showAddDialog = false },
+            onConfirm = { type, accId, cat, amount, notes ->
+                onAddTransaction(type, accId, cat, amount, notes)
+                showAddDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+fun AddTransactionDialog(
+    accounts: List<AccountEntity>,
+    initialType: TransactionType = TransactionType.EXPENSE,
+    initialAmount: String = "",
+    onDismiss: () -> Unit,
+    onConfirm: (TransactionType, String, String, String, String?) -> Unit
+) {
+    var selectedType by remember { mutableStateOf(initialType) }
+    var amount by remember { mutableStateOf(initialAmount) }
+    var category by remember { mutableStateOf(if (initialType == TransactionType.INCOME) "Salary / Income" else "General Expense") }
+    var notes by remember { mutableStateOf("") }
+    val selectedAccountId = accounts.firstOrNull()?.id ?: "default_cash"
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New Transaction") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = selectedType == TransactionType.EXPENSE,
+                        onClick = { selectedType = TransactionType.EXPENSE; category = "General Expense" },
+                        label = { Text("Expense") }
+                    )
+                    FilterChip(
+                        selected = selectedType == TransactionType.INCOME,
+                        onClick = { selectedType = TransactionType.INCOME; category = "Salary / Income" },
+                        label = { Text("Income") }
+                    )
+                }
+                OutlinedTextField(value = amount, onValueChange = { amount = it }, label = { Text("Amount") }, singleLine = true)
+                OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Category") }, singleLine = true)
+                OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notes (optional)") })
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(selectedType, selectedAccountId, category, amount, notes.ifBlank { null }) }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/ui/projects/ProjectsScreen.kt": r"""package com.mywallet.app.ui.projects
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.mywallet.app.core.accounting.AccountingEngine
+import com.mywallet.app.core.data.AccountEntity
+import com.mywallet.app.ui.theme.AntiqueGoldLight
+import com.mywallet.app.ui.viewmodel.ProjectUiItem
+import java.time.LocalDate
+
+@Composable
+fun ProjectsScreen(
+    projects: List<ProjectUiItem>,
+    accounts: List<AccountEntity>,
+    onCreateProject: (String, String, String, LocalDate, LocalDate, String) -> Unit,
+    onAddContribution: (String, String, String?, String?) -> Unit
+) {
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var contributionTargetProjectId by remember { mutableStateOf<String?>(null) }
+
+    Scaffold(
+        floatingActionButton = {
+            FloatingActionButton(onClick = { showCreateDialog = true }) {
+                Icon(Icons.Default.Add, contentDescription = "New Project")
+            }
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item { Text("My Projects & Goals", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+            items(projects, key = { it.project.id }) { item ->
+                val p = item.project
+                val m = item.metrics
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(p.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            AssistChip(onClick = {}, label = { Text(m.status.label) })
+                        }
+                        Text("${m.countdownText} (${m.daysRemaining} days - ${p.endDate})", color = AntiqueGoldLight, style = MaterialTheme.typography.labelLarge)
+                        LinearProgressIndicator(progress = { (m.completionPercent.toFloat() / 100f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Saved: ${AccountingEngine.formatDisplayAmount(p.currentBalance)} ${p.currencyCode}")
+                            Text("Left: ${AccountingEngine.formatDisplayAmount(m.remainingAmount)} ${p.currencyCode}")
+                            Text("${AccountingEngine.formatDisplayAmount(m.completionPercent, 1)}%")
+                        }
+                        HorizontalDivider()
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Daily: ${AccountingEngine.formatDisplayAmount(m.dailyRequired)}")
+                            Text("Weekly: ${AccountingEngine.formatDisplayAmount(m.weeklyRequired)}")
+                            Text("Monthly: ${AccountingEngine.formatDisplayAmount(m.monthlyRequired)}")
+                        }
+                        Button(onClick = { contributionTargetProjectId = p.id }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Add Funds to Project")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateDialog) {
+        var name by remember { mutableStateOf("") }
+        var target by remember { mutableStateOf("1000") }
+        var initial by remember { mutableStateOf("0") }
+        var months by remember { mutableStateOf("12") }
+        var category by remember { mutableStateOf("Savings") }
+        AlertDialog(
+            onDismissRequest = { showCreateDialog = false },
+            title = { Text("Create Financial Project") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Project Name") })
+                    OutlinedTextField(value = target, onValueChange = { target = it }, label = { Text("Target Amount") })
+                    OutlinedTextField(value = initial, onValueChange = { initial = it }, label = { Text("Initial Balance") })
+                    OutlinedTextField(value = months, onValueChange = { months = it }, label = { Text("Duration (Months)") })
+                    OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Category") })
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val start = LocalDate.now()
+                    onCreateProject(name, target, initial, start, start.plusMonths(months.toLongOrNull() ?: 12L), category)
+                    showCreateDialog = false
+                }) { Text("Create") }
+            },
+            dismissButton = { TextButton(onClick = { showCreateDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    contributionTargetProjectId?.let { projId ->
+        var amount by remember { mutableStateOf("") }
+        var notes by remember { mutableStateOf("") }
+        var linkToAccount by remember { mutableStateOf(accounts.isNotEmpty()) }
+        val selectedAccId = accounts.firstOrNull()?.id
+        AlertDialog(
+            onDismissRequest = { contributionTargetProjectId = null },
+            title = { Text("Add Project Contribution") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = amount, onValueChange = { amount = it }, label = { Text("Amount") })
+                    if (accounts.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = linkToAccount, onCheckedChange = { linkToAccount = it })
+                            Text("Transfer from ${accounts.first().name}")
+                        }
+                    }
+                    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notes (optional)") })
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onAddContribution(projId, amount, if (linkToAccount) selectedAccId else null, notes.ifBlank { null })
+                    contributionTargetProjectId = null
+                }) { Text("Confirm") }
+            },
+            dismissButton = { TextButton(onClick = { contributionTargetProjectId = null }) { Text("Cancel") } }
+        )
+    }
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/ui/calculator/CalculatorScreen.kt": r"""package com.mywallet.app.ui.calculator
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.mywallet.app.core.calculator.BigDecimalEvaluator
+import com.mywallet.app.core.data.CalculationHistoryEntity
+
+@Composable
+fun CalculatorScreen(
+    history: List<CalculationHistoryEntity>,
+    onSaveCalculation: (String, String, String?) -> Unit,
+    onDeleteSelected: (List<String>) -> Unit,
+    onClearAll: () -> Unit,
+    onConvertResultToTransaction: (String) -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    var expression by remember { mutableStateOf("") }
+    var resultText by remember { mutableStateOf("0") }
+    var noteTitle by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var selectedHistoryIds by remember { mutableStateOf(setOf<String>()) }
+    var showClearConfirm by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp)) {
+                Text(expression.ifEmpty { "0" }, style = MaterialTheme.typography.titleMedium)
+                Text(resultText, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                errorMsg?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { clipboard.setText(AnnotatedString(resultText)) }) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Copy")
+                    }
+                    Button(onClick = { onConvertResultToTransaction(resultText) }) {
+                        Text("Convert to Transaction")
+                    }
+                }
+            }
+        }
+
+        OutlinedTextField(value = noteTitle, onValueChange = { noteTitle = it }, label = { Text("Optional Note") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+
+        val rows = listOf(
+            listOf("C", "DEL", "%", "/"),
+            listOf("7", "8", "9", "*"),
+            listOf("4", "5", "6", "-"),
+            listOf("1", "2", "3", "+"),
+            listOf("0", ".", "=", "()")
+        )
+        rows.forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                row.forEach { btn ->
+                    Button(
+                        onClick = {
+                            errorMsg = null
+                            when (btn) {
+                                "C" -> { expression = ""; resultText = "0" }
+                                "DEL" -> if (expression.isNotEmpty()) expression = expression.dropLast(1)
+                                "=" -> runCatching { BigDecimalEvaluator.evaluate(expression) }
+                                    .onSuccess { res ->
+                                        resultText = res.toPlainString()
+                                        onSaveCalculation(expression, resultText, noteTitle.ifBlank { null })
+                                    }.onFailure { errorMsg = it.message ?: "Math Error" }
+                                "()" -> expression += if (expression.count { it == '(' } > expression.count { it == ')' }) ")" else "("
+                                else -> expression += btn
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text(btn) }
+                }
+            }
+        }
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Calculation History", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Row {
+                if (selectedHistoryIds.isNotEmpty()) {
+                    TextButton(onClick = { onDeleteSelected(selectedHistoryIds.toList()); selectedHistoryIds = emptySet() }) {
+                        Text("Delete (${selectedHistoryIds.size})")
+                    }
+                }
+                if (history.isNotEmpty()) {
+                    TextButton(onClick = { showClearConfirm = true }) { Text("Clear All") }
+                }
+            }
+        }
+
+        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(history, key = { it.id }) { item ->
+                Card(Modifier.fillMaxWidth().clickable { expression = item.expression; resultText = item.result }) {
+                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = item.id in selectedHistoryIds,
+                            onCheckedChange = { checked ->
+                                selectedHistoryIds = if (checked) selectedHistoryIds + item.id else selectedHistoryIds - item.id
+                            }
+                        )
+                        Column(Modifier.weight(1f)) {
+                            item.title?.let { Text(it, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold) }
+                            Text("${item.expression} = ${item.result}")
+                        }
+                        IconButton(onClick = { onDeleteSelected(listOf(item.id)) }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("Clear History") },
+            text = { Text("Delete all saved calculations?") },
+            confirmButton = { Button(onClick = { onClearAll(); showClearConfirm = false }) { Text("Clear") } },
+            dismissButton = { TextButton(onClick = { showClearConfirm = false }) { Text("Cancel") } }
+        )
+    }
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/ui/wisdom/WisdomLibraryScreen.kt": r"""package com.mywallet.app.ui.wisdom
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.mywallet.app.core.data.WisdomContentType
+import com.mywallet.app.core.data.WisdomEntity
+import com.mywallet.app.core.wisdom.WisdomEngine
+import com.mywallet.app.ui.theme.AntiqueGoldLight
+import com.mywallet.app.ui.theme.HeritageBrown
+
+@Composable
+fun WisdomLibraryScreen(items: List<WisdomEntity>, onToggleFavorite: (String, Boolean) -> Unit) {
+    val engine = remember { WisdomEngine() }
+    val pool = items.ifEmpty { engine.builtInSeed }
+    var featured by remember(pool) { mutableStateOf(engine.pickNonRepeatingWisdom(pool)) }
+    var onlyFavorites by remember { mutableStateOf(false) }
+
+    val displayed = remember(pool, onlyFavorites) {
+        if (onlyFavorites) pool.filter { it.isFavorite } else pool
+    }
+
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiary)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = if (featured.contentType == WisdomContentType.WISDOM) "Financial Wisdom" else "Verified Scripture",
+                    color = AntiqueGoldLight,
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Text(featured.text, color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.bodyLarge)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(featured.sourceRef, color = AntiqueGoldLight, style = MaterialTheme.typography.labelSmall)
+                    TextButton(onClick = { featured = engine.pickNonRepeatingWisdom(pool) }) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, tint = AntiqueGoldLight)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Another", color = AntiqueGoldLight)
+                    }
+                }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !onlyFavorites, onClick = { onlyFavorites = false }, label = { Text("All") })
+            FilterChip(selected = onlyFavorites, onClick = { onlyFavorites = true }, label = { Text("Favorites") })
+        }
+
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(displayed, key = { it.id }) { item ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp)) {
+                        AssistChip(
+                            onClick = {},
+                            label = {
+                                Text(
+                                    when (item.contentType) {
+                                        WisdomContentType.QURAN -> "Quran"
+                                        WisdomContentType.HADITH -> "Hadith"
+                                        WisdomContentType.WISDOM -> "Wisdom"
+                                    }
+                                )
+                            }
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(item.text, fontWeight = FontWeight.Medium)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(item.sourceRef, color = HeritageBrown, style = MaterialTheme.typography.labelSmall)
+                            IconButton(onClick = { onToggleFavorite(item.id, item.isFavorite) }) {
+                                Icon(if (item.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, contentDescription = "Favorite")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+""",
+
+    "app/src/main/java/com/mywallet/app/ui/navigation/MyWalletRootScreen.kt": r"""package com.mywallet.app.ui.navigation
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import com.mywallet.app.core.data.TransactionType
+import com.mywallet.app.ui.calculator.CalculatorScreen
+import com.mywallet.app.ui.dashboard.DashboardScreen
+import com.mywallet.app.ui.dashboard.MarketQuoteUi
+import com.mywallet.app.ui.ledger.AddTransactionDialog
+import com.mywallet.app.ui.ledger.LedgerScreen
+import com.mywallet.app.ui.projects.ProjectsScreen
+import com.mywallet.app.ui.viewmodel.WalletViewModel
+import com.mywallet.app.ui.wisdom.WisdomLibraryScreen
+
+@Composable
+fun MyWalletRootScreen(viewModel: WalletViewModel) {
+    val state by viewModel.uiState.collectAsState()
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var pendingQuickTxType by remember { mutableStateOf<TransactionType?>(null) }
+    var pendingCalcAmount by remember { mutableStateOf("") }
+
+    val initialMarkets = remember {
+        listOf(
+            MarketQuoteUi("USD/TRY", "USD / TRY", "--", "TCMB", "Pending", "--:--"),
+            MarketQuoteUi("USD/SYP", "USD / SYP (Official)", "--", "Central Bank", "Pending", "--:--"),
+            MarketQuoteUi("GOLD_24K", "Gold 24K", "--", "Harem Altin", "Pending", "--:--"),
+            MarketQuoteUi("GOLD_21K", "Gold 21K", "--", "Harem Altin", "Pending", "--:--"),
+            MarketQuoteUi("SILVER", "Silver Gram", "--", "LBMA", "Pending", "--:--"),
+            MarketQuoteUi("GOLD_OZ", "Gold Ounce", "--", "LBMA", "Pending", "--:--")
+        )
+    }
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(selected = selectedTab == 0, onClick = { selectedTab = 0 }, icon = { Icon(Icons.Default.Home, null) }, label = { Text("Home") })
+                NavigationBarItem(selected = selectedTab == 1, onClick = { selectedTab = 1 }, icon = { Icon(Icons.Default.ReceiptLong, null) }, label = { Text("Ledger") })
+                NavigationBarItem(selected = selectedTab == 2, onClick = { selectedTab = 2 }, icon = { Icon(Icons.Default.Flag, null) }, label = { Text("Projects") })
+                NavigationBarItem(selected = selectedTab == 3, onClick = { selectedTab = 3 }, icon = { Icon(Icons.Default.Calculate, null) }, label = { Text("Calc") })
+                NavigationBarItem(selected = selectedTab == 4, onClick = { selectedTab = 4 }, icon = { Icon(Icons.Default.MenuBook, null) }, label = { Text("Wisdom") })
+            }
+        }
+    ) { padding ->
+        Box(modifier = Modifier.padding(padding)) {
+            when (selectedTab) {
+                0 -> DashboardScreen(
+                    summary = state.summary,
+                    marketQuotes = initialMarkets,
+                    onQuickAddIncome = { pendingCalcAmount = ""; pendingQuickTxType = TransactionType.INCOME },
+                    onQuickAddExpense = { pendingCalcAmount = ""; pendingQuickTxType = TransactionType.EXPENSE }
+                )
+                1 -> LedgerScreen(
+                    transactions = state.transactions,
+                    accounts = state.accounts,
+                    onAddTransaction = viewModel::addTransaction,
+                    onDeleteTransaction = viewModel::deleteTransaction
+                )
+                2 -> ProjectsScreen(
+                    projects = state.projects,
+                    accounts = state.accounts,
+                    onCreateProject = viewModel::createProject,
+                    onAddContribution = viewModel::addContribution
+                )
+                3 -> CalculatorScreen(
+                    history = state.calculationHistory,
+                    onSaveCalculation = viewModel::saveCalculation,
+                    onDeleteSelected = viewModel::deleteCalculations,
+                    onClearAll = viewModel::clearCalculations,
+                    onConvertResultToTransaction = { res ->
+                        pendingCalcAmount = res
+                        pendingQuickTxType = TransactionType.EXPENSE
+                    }
+                )
+                4 -> WisdomLibraryScreen(
+                    items = state.wisdomItems,
+                    onToggleFavorite = viewModel::toggleWisdomFavorite
+                )
+            }
+        }
+    }
+
+    pendingQuickTxType?.let { type ->
+        AddTransactionDialog(
+            accounts = state.accounts,
+            initialType = type,
+            initialAmount = pendingCalcAmount,
+            onDismiss = { pendingQuickTxType = null },
+            onConfirm = { t, accId, cat, amount, notes ->
+                viewModel.addTransaction(t, accId, cat, amount, notes)
+                pendingQuickTxType = null
+            }
+        )
+    }
+}
+""",
+
+    "app/src/test/java/com/mywallet/app/AccountingAndCalculatorTests.kt": r"""package com.mywallet.app
+
+import com.mywallet.app.core.accounting.AccountingEngine
+import com.mywallet.app.core.accounting.ProjectStatus
+import com.mywallet.app.core.calculator.BigDecimalEvaluator
+import com.mywallet.app.core.data.*
+import com.mywallet.app.core.wisdom.WisdomEngine
+import org.junit.Assert.*
+import org.junit.Test
+import java.math.BigDecimal
+import java.time.LocalDate
+
+class AccountingAndCalculatorTests {
+
+    @Test
+    fun internalTransferAndProjectEarmarkDoNotDoubleCount() {
+        val bank = AccountEntity("acc_1", "Bank", AccountType.BANK, "USD", BigDecimal("1000.00"))
+        val cash = AccountEntity("acc_2", "Cash", AccountType.CASH, "USD", BigDecimal("200.00"))
+
+        val txs = listOf(
+            TransactionEntity("t1", TransactionType.TRANSFER_OUT, "acc_1", "Transfer", BigDecimal("300.00"), "USD", BigDecimal.ONE, BigDecimal("300.00"), "grp1", null, LocalDate.now()),
+            TransactionEntity("t2", TransactionType.TRANSFER_IN, "acc_2", "Transfer", BigDecimal("300.00"), "USD", BigDecimal.ONE, BigDecimal("300.00"), "grp1", null, LocalDate.now()),
+            TransactionEntity("t3", TransactionType.TRANSFER_OUT, "acc_1", "Project", BigDecimal("200.00"), "USD", BigDecimal.ONE, BigDecimal("200.00"), null, "proj_1", LocalDate.now())
+        )
+        val debt = DebtEntity("d1", DebtDirection.PAYABLE, "Loan", BigDecimal("100.00"), BigDecimal.ZERO, "USD", LocalDate.now().plusDays(10))
+
+        val summary = AccountingEngine.calculateSummary(
+            accounts = listOf(bank, cash),
+            transactions = txs,
+            assets = emptyList(),
+            debts = listOf(debt),
+            projectsBalanceInBase = BigDecimal("200.00")
+        )
+
+        assertEquals(0, BigDecimal("1200.00").compareTo(summary.totalAssets))
+        assertEquals(0, BigDecimal("100.00").compareTo(summary.totalLiabilities))
+        assertEquals(0, BigDecimal("1100.00").compareTo(summary.netWorth))
+        assertEquals(0, BigDecimal.ZERO.compareTo(summary.totalIncome))
+        assertEquals(0, BigDecimal.ZERO.compareTo(summary.totalExpenses))
+    }
+
+    @Test
+    fun projectSavingsCalculatorMatchesReferenceExample() {
+        val start = LocalDate.of(2026, 1, 1)
+        val end = LocalDate.of(2027, 1, 1)
+        val project = ProjectEntity("p1", "Save 1000", null, "Savings", BigDecimal("1000"), BigDecimal("300"), "USD", start, end)
+
+        val metrics = AccountingEngine.calculateProjectMetrics(project, start)
+        assertEquals(0, BigDecimal("700").compareTo(metrics.remainingAmount))
+        assertEquals(0, BigDecimal("30").compareTo(metrics.completionPercent))
+        assertEquals(365L, metrics.daysRemaining)
+        assertEquals(ProjectStatus.ON_TRACK, metrics.status)
+    }
+
+    @Test
+    fun calculatorEvaluatorHandlesPrecisionAndPercentages() {
+        assertEquals(0, BigDecimal("0.3").compareTo(BigDecimalEvaluator.evaluate("0.1+0.2")))
+        assertEquals(0, BigDecimal("80").compareTo(BigDecimalEvaluator.evaluate("100-20%")))
+        assertEquals(0, BigDecimal("230").compareTo(BigDecimalEvaluator.evaluate("200+15%")))
+        assertEquals(0, BigDecimal("14").compareTo(BigDecimalEvaluator.evaluate("2+3*4")))
+    }
+
+    @Test
+    fun wisdomEngineNeverRepeatsConsecutiveQuotes() {
+        val engine = WisdomEngine()
+        var previousId: String? = null
+        repeat(20) {
+            val picked = engine.pickNonRepeatingWisdom()
+            assertNotEquals(previousId, picked.id)
+            previousId = picked.id
+        }
+    }
+}
+"""
+}
+
+def main():
+    output_zip = "MyWallet_App.zip"
+    with zipfile.ZipFile(output_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        for rel_path, content in FILES.items():
+            zf.writestr(rel_path, content.lstrip("\n"))
+    print(output_zip)
+
+if __name__ == "__main__":
+    main()
+```
